@@ -1,0 +1,8 @@
+{
+  "debug.node.autoAttach": "on",
+  "typescript.tsdk": "won-miniapp-frontend/node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true,
+  "files.exclude": {
+    "**/.next": false
+  }
+}
