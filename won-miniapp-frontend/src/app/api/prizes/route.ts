@@ -60,7 +60,16 @@ export async function GET(request: NextRequest) {
   );
   const prizes = select.all({ fid: Number(fid) }) as ClaimedPrize[];
 
-  return NextResponse.json({ chests: prizes });
+  // Check if user has a free open available today
+  const startOfDay = new Date();
+  const startOfDayUTC = new Date(Date.UTC(startOfDay.getUTCFullYear(), startOfDay.getUTCMonth(), startOfDay.getUTCDate())).getTime();
+  const freeOpenStmt = db.prepare(
+    "SELECT COUNT(*) as count FROM freeOpens WHERE fid = ? AND openedAt >= ?"
+  );
+  const freeOpenResult = freeOpenStmt.get(Number(fid), startOfDayUTC) as { count: number };
+  const freeOpenAvailable = freeOpenResult.count === 0;
+
+  return NextResponse.json({ chests: prizes, freeOpenAvailable });
 }
 
 type InsertedPrize = {

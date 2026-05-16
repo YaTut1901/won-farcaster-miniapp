@@ -107,7 +107,13 @@ export default function App(
     };
   }, []);
 
-  if (!context) {
+  // Dev mode bypass: skip Farcaster context check for local testing
+  // Usage: add ?dev=1 to the URL when running on foundry chain (31337)
+  const isDevMode = typeof window !== 'undefined' 
+    && new URLSearchParams(window.location.search).get('dev') === '1'
+    && Number(process.env.NEXT_PUBLIC_APP_CHAIN_ID) === 31337;
+
+  if (!context && !isDevMode) {
     return <OutOfFarcaster />;
   }
 

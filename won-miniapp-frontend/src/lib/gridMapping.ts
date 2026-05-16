@@ -4,6 +4,8 @@ import { createBirdsFlyAction } from "../components/won/actions/birdsFly";
 import { createButterflyAction } from "../components/won/actions/butterfly";
 import { createCityEffectAction } from "../components/won/actions/cityEffect";
 import { createFrogSoundAction } from "../components/won/actions/frogSound";
+import { createSnowEffectAction } from "../components/won/actions/snowEffect";
+import { createMountainEffectAction } from "../components/won/actions/mountainEffect";
 
 export const mapName: string = "Seanistan, 12 February 333";
 export const mapMusic: string = "/bgs/1.mp3";
@@ -14,6 +16,8 @@ export enum CellType {
   FOREST = "forest",
   RIVER = "river",
   CITY = "city",
+  SNOW = "snow",
+  MOUNTAIN = "mountain",
 }
 
 type ActionCreator = (
@@ -34,6 +38,8 @@ export const cellTypeToAction: Record<CellType, ActionCreator> = {
   [CellType.FOREST]: createBirdsFlyAction,
   [CellType.RIVER]: createFrogSoundAction,
   [CellType.CITY]: createCityEffectAction,
+  [CellType.SNOW]: createSnowEffectAction,
+  [CellType.MOUNTAIN]: createMountainEffectAction,
 };
 
 export enum PrizeType {
@@ -42,6 +48,8 @@ export enum PrizeType {
   FOREST = 3,
   RIVER = 4,
   CITY = 5,
+  SNOW = 6,
+  MOUNTAIN = 7,
 }
 
 export enum PrizeRarity {
@@ -75,6 +83,8 @@ export const prizeTypeToAvailableTokens: Record<PrizeType, TokensProbability> = 
   [PrizeType.FOREST]: { [TOKEN_2]: 0.1, [TOKEN_4]: 0.1 },
   [PrizeType.RIVER]: { [TOKEN_4]: 0.1, [TOKEN_5]: 0.1 },
   [PrizeType.CITY]: { [TOKEN_5]: 0.1, [TOKEN_1]: 0.1 },
+  [PrizeType.SNOW]: { [TOKEN_1]: 0.15, [TOKEN_4]: 0.15 },
+  [PrizeType.MOUNTAIN]: { [TOKEN_2]: 0.15, [TOKEN_5]: 0.15 },
 };
 
 export const runesAddresses: string[] = [
@@ -87,6 +97,8 @@ export const cellTypeToPrizeType: Record<CellType, PrizeType> = {
   [CellType.FOREST]: PrizeType.FOREST,
   [CellType.RIVER]: PrizeType.RIVER,
   [CellType.CITY]: PrizeType.CITY,
+  [CellType.SNOW]: PrizeType.SNOW,
+  [CellType.MOUNTAIN]: PrizeType.MOUNTAIN,
 };
 
 export const prizeTypeMessage: Record<PrizeType, string> = {
@@ -95,6 +107,8 @@ export const prizeTypeMessage: Record<PrizeType, string> = {
   [PrizeType.FOREST]: "In the forest, you found a treasure chest.",
   [PrizeType.RIVER]: "By the river, you found a treasure chest.",
   [PrizeType.CITY]: "In the city, you found a treasure chest.",
+  [PrizeType.SNOW]: "In the frozen tundra, you found a treasure chest.",
+  [PrizeType.MOUNTAIN]: "Among the mountain peaks, you found a treasure chest.",
 };
 
 export const prizeTypeModel: Record<PrizeType, string> = {
@@ -103,6 +117,8 @@ export const prizeTypeModel: Record<PrizeType, string> = {
   [PrizeType.FOREST]: "/chests/model.glb",
   [PrizeType.RIVER]: "/chests/model.glb",
   [PrizeType.CITY]: "/chests/model.glb",
+  [PrizeType.SNOW]: "/chests/model.glb",
+  [PrizeType.MOUNTAIN]: "/chests/model.glb",
 };
 
 export const gridMapping: Record<`${number}-${number}`, CellType> = {
