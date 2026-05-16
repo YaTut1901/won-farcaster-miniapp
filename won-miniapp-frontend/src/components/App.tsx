@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMiniApp } from "@neynar/react";
 import { useNeynarUser } from "../hooks/useNeynarUser";
 import { OutOfFarcaster } from "./ui/OutOfFarcaster";
@@ -18,38 +18,25 @@ export interface AppProps {
   title?: string;
 }
 
-/**
- * App component serves as the main container for the mini app interface.
- * 
- * This component orchestrates the overall mini app experience by:
- * - Managing tab navigation and state
- * - Handling Farcaster mini app initialization
- * - Coordinating wallet and context state
- * - Providing error handling and loading states
- * - Rendering the appropriate tab content based on user selection
- * 
- * The component integrates with the Neynar SDK for Farcaster functionality
- * and Wagmi for wallet management. It provides a complete mini app
- * experience with multiple tabs for different functionality areas.
- * 
- * Features:
- * - Tab-based navigation (Home, Actions, Context, Wallet)
- * - Farcaster mini app integration
- * - Wallet connection management
- * - Error handling and display
- * - Loading states for async operations
- * 
- * @param props - Component props
- * @param props.title - Optional title for the mini app (defaults to "Neynar Starter Kit")
- * 
- * @example
- * ```tsx
- * <App title="My Mini App" />
- * ```
- */
+// Dev mode bypass: skip Farcaster context check for local testing
+// Usage: add ?dev=1 to the URL when running on foundry chain (31337)
+function useIsDevMode() {
+  const [isDevMode, setIsDevMode] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setIsDevMode(
+      params.get('dev') === '1'
+      && Number(process.env.NEXT_PUBLIC_APP_CHAIN_ID) === 31337
+    );
+  }, []);
+  return isDevMode;
+}
+
 export default function App(
   { title }: AppProps = { title: "Neynar Starter Kit" }
 ) {
+  const isDevMode = useIsDevMode();
+
   // --- Hooks ---
   const {
     isSDKLoaded,
@@ -60,6 +47,11 @@ export default function App(
   } = useMiniApp();
 
   const { user: neynarUser } = useNeynarUser(context || undefined);
+
+  // Local tab state for dev mode (Farcaster SDK tabs don't work without context)
+  const [devTab, setDevTab] = useState<Tab>(Tab.Home);
+
+  const activeTab = isDevMode ? devTab : currentTab;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioStartedRef = useRef(false);
@@ -79,22 +71,19 @@ export default function App(
 
   const handleAirdropClick = () => {
     playMusic();
-    setActiveTab(Tab.Map);
+    if (isDevMode) {
+      setDevTab(Tab.Map);
+    } else {
+      setActiveTab(Tab.Map);
+    }
   };
 
   // --- Effects ---
-  /**
-   * Sets the initial tab to "home" when the SDK is loaded.
-   * 
-   * This effect ensures that users start on the home tab when they first
-   * load the mini app. It only runs when the SDK is fully loaded to
-   * prevent errors during initialization.
-   */
   useEffect(() => {
-    if (isSDKLoaded) {
+    if (isSDKLoaded && !isDevMode) {
       setInitialTab(Tab.Home);
     }
-  }, [isSDKLoaded, setInitialTab]);
+  }, [isSDKLoaded, isDevMode, setInitialTab]);
 
   useEffect(() => {
     const audio = new Audio(mapMusic);
@@ -107,18 +96,12 @@ export default function App(
     };
   }, []);
 
-  // Dev mode bypass: skip Farcaster context check for local testing
-  // Usage: add ?dev=1 to the URL when running on foundry chain (31337)
-  const isDevMode = typeof window !== 'undefined' 
-    && new URLSearchParams(window.location.search).get('dev') === '1'
-    && Number(process.env.NEXT_PUBLIC_APP_CHAIN_ID) === 31337;
-
   if (!context && !isDevMode) {
     return <OutOfFarcaster />;
   }
 
-  // --- Early Returns ---
-  if (!isSDKLoaded) {
+  // In production, wait for SDK
+  if (!isSDKLoaded && !isDevMode) {
     return (
       <div className="flex items-center justify-center h-screen">
         <div className="text-center">
@@ -140,8 +123,8 @@ export default function App(
         position: "relative",
       }}
     >
-      {currentTab === Tab.Home && <Home handleAirdropClick={handleAirdropClick} />}
-      {currentTab === Tab.Map && <Activity safeAreaInsets={context?.client.safeAreaInsets} />}
+      {activeTab === Tab.Home && <Home handleAirdropClick={handleAirdropClick} />}
+      {activeTab === Tab.Map && <Activity safeAreaInsets={context?.client.safeAreaInsets} />}
     </div>
   );
 }
