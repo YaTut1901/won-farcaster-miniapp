@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect, useState, useCallback } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { PrizeType, prizeTypeModel, prizeTypeMessage, prizeRarityToKeyPrices, PrizeRarity } from "../../lib/gridMapping";
@@ -17,17 +17,44 @@ export type ClaimedChest = {
   claimedAt?: string;
 };
 
-type ClaimedChestsPopupProps = {
-  chests: ClaimedChest[];
-  isLoading?: boolean;
-  onClose: () => void;
+type OpenResult = {
+  success: boolean;
+  transferred?: { token: string; amount: string }[];
+  freeOpen?: boolean;
+  error?: string;
 };
 
-export default function ClaimedChestsPopup({ chests, isLoading = false, onClose }: ClaimedChestsPopupProps) {
+type ClaimedChestsPopupProps = {
+  chests: ClaimedChest[];
+  freeOpenAvailable: boolean;
+  isLoading?: boolean;
+  onClose: () => void;
+  onChestOpened?: () => void;
+};
+
+const RARITY_LABELS: Record<PrizeRarity, string> = {
+  [PrizeRarity.COMMON]: "Common",
+  [PrizeRarity.UNCOMMON]: "Uncommon",
+  [PrizeRarity.RARE]: "Rare",
+  [PrizeRarity.EPIC]: "Epic",
+  [PrizeRarity.LEGENDARY]: "Legendary",
+};
+
+const RARITY_COLORS: Record<PrizeRarity, string> = {
+  [PrizeRarity.COMMON]: "#9ca3af",
+  [PrizeRarity.UNCOMMON]: "#22c55e",
+  [PrizeRarity.RARE]: "#3b82f6",
+  [PrizeRarity.EPIC]: "#a855f7",
+  [PrizeRarity.LEGENDARY]: "#f59e0b",
+};
+
+export default function ClaimedChestsPopup({ chests, freeOpenAvailable, isLoading = false, onClose, onChestOpened }: ClaimedChestsPopupProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isModelLoading, setIsModelLoading] = useState(true);
   const [runesBalance, setRunesBalance] = useState<bigint>(0n);
   const [isProcessingApproval, setIsProcessingApproval] = useState(false);
+  const [openResult, setOpenResult] = useState<OpenResult | null>(null);
+  const [useFreeOpen, setUseFreeOpen] = useState(false);
   const modelContainer = useRef<HTMLDivElement>(null);
   const modelRef = useRef<THREE.Group | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -38,11 +65,11 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
   const { connectAsync } = useConnect();
   const { sendCalls, data: callsId, error: sendCallsError } = useSendCalls();
   const { data: callsStatus } = useCallsStatus({
-    id: callsId as string,
+    id: callsId?.id as string,
     query: {
       enabled: !!callsId,
       refetchInterval: (data) => 
-        data.state.data?.status === "CONFIRMED" ? false : 1000,
+        data.state.data?.status === "success" ? false : 1000,
     },
   });
   const publicClient = usePublicClient();
@@ -53,14 +80,62 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
   const goNext = () => {
     if (currentIndex < chests.length - 1) {
       setCurrentIndex(currentIndex + 1);
+      setOpenResult(null);
     }
   };
 
   const goPrev = () => {
     if (currentIndex > 0) {
       setCurrentIndex(currentIndex - 1);
+      setOpenResult(null);
     }
   };
+
+  const handleFreeOpen = useCallback(async () => {
+    if (!currentChest || !address) return;
+
+    setIsProcessingApproval(true);
+    setOpenResult(null);
+
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("No authentication token available");
+
+      const response = await fetch("/api/prizes/open", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          address,
+          prizeId: currentChest.id,
+          freeOpen: true,
+          approvals: [],
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ error: "Unknown error" }));
+        throw new Error(errorData.error || `Failed: ${response.statusText}`);
+      }
+
+      const result = await response.json();
+      setOpenResult({
+        success: true,
+        transferred: result.transferred,
+        freeOpen: true,
+      });
+      onChestOpened?.();
+    } catch (error) {
+      setOpenResult({
+        success: false,
+        error: error instanceof Error ? error.message : "Failed to open chest",
+      });
+    } finally {
+      setIsProcessingApproval(false);
+    }
+  }, [currentChest, address, getToken, onChestOpened]);
 
   const handleOpenChest = async () => {
     if (!currentChest) {
@@ -68,11 +143,16 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
       return;
     }
 
+    // If using free open, take the shortcut path
+    if (useFreeOpen && freeOpenAvailable) {
+      await handleFreeOpen();
+      return;
+    }
+
     if (!address) {
-      // Connect wallet if not connected
       try {
         await connectAsync({
-          connector: config.connectors[0], // Use Farcaster Frame connector
+          connector: config.connectors[0],
         });
       } catch (error) {
         console.error("Failed to connect wallet:", error);
@@ -91,9 +171,9 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
     }
 
     setIsProcessingApproval(true);
+    setOpenResult(null);
 
     try {
-      // Call promptUserToApprove directly from client
       const approvalCalls = await promptUserToApprove(
         address,
         BigInt(prizeRarityToKeyPrices[currentChest.prizeRarity]),
@@ -104,10 +184,8 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
         throw new Error("No approval calls returned");
       }
 
-      // Store approval calls for later use in API call
       approvalCallsRef.current = approvalCalls;
 
-      // Execute approval transactions using wagmi
       const calls = approvalCalls.map((call) => ({
         to: call.to,
         data: call.data,
@@ -116,7 +194,10 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
       sendCalls({ calls });
     } catch (error) {
       console.error("Error processing approval:", error);
-      alert(error instanceof Error ? error.message : "Failed to process approval");
+      setOpenResult({
+        success: false,
+        error: error instanceof Error ? error.message : "Failed to process approval",
+      });
       setIsProcessingApproval(false);
       approvalCallsRef.current = null;
     }
@@ -136,20 +217,16 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
     fetchRunesBalance();
   }, [address, publicClient]);
 
-  // Handle transaction completion - wait for CONFIRMED status before calling API
+  // Handle transaction completion
   useEffect(() => {
-    // Only proceed when calls are confirmed on-chain
-    if (!callsId || !approvalCallsRef.current || !currentChest || !address || callsStatus?.status !== "CONFIRMED") {
+    if (!callsId || !approvalCallsRef.current || !currentChest || !address || callsStatus?.status !== "success") {
       return;
     }
 
-    console.log("Approval transactions confirmed:", callsId);
     setIsProcessingApproval(false);
     
-    // Flag to track if this effect is still valid
     let cancelled = false;
 
-    // Call the POST endpoint to open the prize
     (async () => {
       try {
         if (cancelled) return;
@@ -157,9 +234,7 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
         const token = await getToken();
         if (cancelled) return;
 
-        if (!token) {
-          throw new Error("No authentication token available");
-        }
+        if (!token) throw new Error("No authentication token available");
 
         const approvals = approvalCallsRef.current!.map((call) => ({
           tokenAddress: call.tokenAddress,
@@ -183,40 +258,42 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({ error: "Unknown error" }));
-          throw new Error(errorData.error || `Failed to open prize: ${response.statusText}`);
+          throw new Error(errorData.error || `Failed: ${response.statusText}`);
         }
 
         const result = await response.json();
-        
         if (cancelled) return;
 
-        console.log("Prize opened successfully:", result);
-        
-        // Clear the approval calls ref
+        setOpenResult({
+          success: true,
+          transferred: result.transferred,
+          freeOpen: false,
+        });
         approvalCallsRef.current = null;
-        
-        // Optionally refresh the chests list or show success message
-        // You might want to add a callback prop or state update here
+        onChestOpened?.();
       } catch (error) {
         if (cancelled) return;
-
-        console.error("Error opening prize:", error);
-        alert(error instanceof Error ? error.message : "Failed to open prize");
+        setOpenResult({
+          success: false,
+          error: error instanceof Error ? error.message : "Failed to open chest",
+        });
         approvalCallsRef.current = null;
       }
     })();
 
-    // Cleanup function to prevent state updates if component unmounts or effect re-runs
     return () => {
       cancelled = true;
     };
-  }, [callsId, callsStatus?.status, currentChest, address, getToken]);
+  }, [callsId, callsStatus?.status, currentChest, address, getToken, onChestOpened]);
 
   // Handle transaction errors
   useEffect(() => {
     if (sendCallsError) {
       console.error("Approval error:", sendCallsError);
-      alert("Failed to approve tokens: " + sendCallsError.message);
+      setOpenResult({
+        success: false,
+        error: "Failed to approve tokens: " + sendCallsError.message,
+      });
       setIsProcessingApproval(false);
     }
   }, [sendCallsError]);
@@ -224,15 +301,12 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
   useEffect(() => {
     if (!modelContainer.current || !currentChest || chests.length === 0) return;
 
-    // Show loading when switching models
     setIsModelLoading(true);
 
-    // Flag to track if this effect instance is still valid
     let cancelled = false;
     let animationId: number;
     let loadedGroup: THREE.Group | null = null;
 
-    // Clean up previous model immediately
     if (modelRef.current && sceneRef.current) {
       sceneRef.current.remove(modelRef.current);
       modelRef.current = null;
@@ -257,7 +331,6 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
       modelContainer.current.appendChild(renderer.domElement);
       rendererRef.current = renderer;
 
-      // Add lights only once
       const ambient = new THREE.AmbientLight(0xffffff, 2);
       const dir = new THREE.DirectionalLight(0xffffff, 5);
       dir.position.set(5, 5, 5);
@@ -268,7 +341,6 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
     loader.load(
       prizeTypeModel[currentChest.prizeType],
       (gltf) => {
-        // Don't add to scene if this effect was cancelled
         if (cancelled) return;
 
         const model = gltf.scene;
@@ -286,7 +358,6 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
         camera.position.set(0, size.y / 2, size.z * 4);
         camera.lookAt(0, size.y / 2, 0);
 
-        // Hide loading indicator once model is loaded
         setIsModelLoading(false);
       },
       undefined,
@@ -312,11 +383,9 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
     animate();
 
     return () => {
-      // Mark this effect as cancelled so async loads don't add to scene
       cancelled = true;
       cancelAnimationFrame(animationId);
       
-      // Remove the model that was loaded by this effect instance
       if (loadedGroup && sceneRef.current) {
         sceneRef.current.remove(loadedGroup);
         if (modelRef.current === loadedGroup) {
@@ -348,7 +417,6 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
           className="w-3/4 h-1/2 flex relative items-center justify-center bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Panel borders */}
           <PanelBorders />
           <div className="absolute inset-0 flex items-center justify-center font-marta text-[#B8AFAA] text-xl">
             <img
@@ -371,7 +439,6 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
           className="w-3/4 h-1/2 flex relative items-center justify-center bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Panel borders */}
           <PanelBorders />
           <div className="absolute inset-0 flex items-center justify-center font-marta text-[#B8AFAA] text-xl">
             No chests claimed yet
@@ -380,6 +447,10 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
       </div>
     );
   }
+
+  const runesCost = BigInt(prizeRarityToKeyPrices[currentChest.prizeRarity]);
+  const hasEnoughRunes = runesBalance >= runesCost;
+  const canFreeOpen = freeOpenAvailable && !openResult;
 
   return (
     <div
@@ -409,13 +480,64 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
 
         {/* Content overlay */}
         <div className="absolute top-0 left-0 w-full h-full flex flex-col items-center justify-between font-marta p-6 text-[#B8AFAA] text-center text-xl font-bold">
-          <div>{prizeTypeMessage[currentChest.prizeType]}</div>
+          {/* Title + rarity badge */}
+          <div className="flex flex-col items-center gap-1">
+            <div>{prizeTypeMessage[currentChest.prizeType]}</div>
+            <span
+              className="text-sm font-bold px-3 py-0.5 rounded-full mt-1"
+              style={{
+                color: RARITY_COLORS[currentChest.prizeRarity],
+                border: `1px solid ${RARITY_COLORS[currentChest.prizeRarity]}40`,
+                backgroundColor: `${RARITY_COLORS[currentChest.prizeRarity]}15`,
+              }}
+            >
+              {RARITY_LABELS[currentChest.prizeRarity]}
+            </span>
+          </div>
+
+          {/* Success/Error result overlay */}
+          {openResult && (
+            <div className="absolute inset-0 flex items-center justify-center z-20 backdrop-blur-sm rounded-lg">
+              <div className="flex flex-col items-center gap-3 p-6 text-center">
+                {openResult.success ? (
+                  <>
+                    <div className="text-4xl">🎉</div>
+                    <div className="text-[#d4c8b8] text-lg font-bold font-imfell">
+                      {openResult.freeOpen ? "Free Chest Opened!" : "Chest Opened!"}
+                    </div>
+                    {openResult.transferred && openResult.transferred.length > 0 && (
+                      <div className="text-sm text-[#B8AFAA] space-y-1">
+                        <div className="mb-1">Tokens received:</div>
+                        {openResult.transferred.map((t, i) => (
+                          <div key={i} className="font-mono text-xs">
+                            {t.amount} × {t.token.slice(0, 6)}...{t.token.slice(-4)}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-4xl">❌</div>
+                    <div className="text-red-400 text-lg font-bold font-imfell">
+                      Opening Failed
+                    </div>
+                    <div className="text-sm text-[#B8AFAA] max-w-[240px]">
+                      {openResult.error}
+                    </div>
+                  </>
+                )}
+                <StyledButton onClick={() => setOpenResult(null)}>
+                  {openResult.success ? "Continue" : "Try Again"}
+                </StyledButton>
+              </div>
+            </div>
+          )}
 
           {/* Navigation and Open Button */}
-          <div className="flex flex-col items-center gap-4">
+          <div className="flex flex-col items-center gap-3">
             {/* Navigation arrows */}
             <div className="flex items-center gap-4">
-              {/* Left arrow */}
               <button
                 onClick={goPrev}
                 disabled={currentIndex === 0}
@@ -429,12 +551,10 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
                 />
               </button>
 
-              {/* Counter */}
               <span className="text-lg min-w-[60px]">
                 {currentIndex + 1} / {chests.length}
               </span>
 
-              {/* Right arrow */}
               <button
                 onClick={goNext}
                 disabled={currentIndex === chests.length - 1}
@@ -449,40 +569,36 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
               </button>
             </div>
 
+            {/* Free open toggle */}
+            {canFreeOpen && (
+              <button
+                onClick={() => setUseFreeOpen(!useFreeOpen)}
+                className={`text-sm px-4 py-1 rounded-full transition-all duration-200 font-marta ${
+                  useFreeOpen
+                    ? "bg-[#22c55e]/20 text-[#22c55e] border border-[#22c55e]/40"
+                    : "bg-transparent text-[#7a6e68] border border-[#7a6e68]/30 hover:text-[#B8AFAA]"
+                }`}
+              >
+                {useFreeOpen ? "✓ Free Open Selected" : "Use Free Open"}
+              </button>
+            )}
+
             {/* Open button */}
-            <button 
+            <StyledButton
               onClick={handleOpenChest}
-              disabled={runesBalance < BigInt(prizeRarityToKeyPrices[currentChest.prizeRarity]) || isProcessingApproval}
-              className="relative px-10 py-2 font-imfell text-2xl bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center flex items-center gap-2 transition-[filter] duration-200 hover:brightness-125 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:brightness-100"
+              disabled={(!hasEnoughRunes && !useFreeOpen) || isProcessingApproval || !!openResult}
             >
-              {/* Top border */}
-              <img src="/city_circle/h_border.png" alt="" className="absolute top-0 left-0 w-full h-[5px] pointer-events-none" />
-              {/* Bottom border */}
-              <img src="/city_circle/h_border.png" alt="" className="absolute bottom-0 left-0 w-full h-[5px] -scale-y-100 pointer-events-none" />
-              {/* Left border */}
-              <img src="/city_circle/v_border_right.png" alt="" className="absolute top-[13px] bottom-[13px] left-0 h-[calc(100%-26px)] w-[5px] pointer-events-none" />
-              {/* Right border */}
-              <img src="/city_circle/v_border_right.png" alt="" className="absolute top-[13px] bottom-[13px] right-0 h-[calc(100%-26px)] w-[5px] -scale-x-100 pointer-events-none" />
-              {/* Top left corner */}
-              <img src="/city_circle/corner.png" alt="" className="absolute top-0 left-0 w-[13px] h-[13px] pointer-events-none" />
-              {/* Top right corner */}
-              <img src="/city_circle/corner.png" alt="" className="absolute top-0 right-0 w-[13px] h-[13px] -scale-x-100 pointer-events-none" />
-              {/* Bottom left corner */}
-              <img src="/city_circle/corner.png" alt="" className="absolute bottom-0 left-0 w-[13px] h-[13px] -scale-y-100 pointer-events-none" />
-              {/* Bottom right corner */}
-              <img src="/city_circle/corner.png" alt="" className="absolute bottom-0 right-0 w-[13px] h-[13px] -scale-100 pointer-events-none" />
               <span className="relative z-10">
                 {isProcessingApproval ? (
                   "Processing..."
+                ) : useFreeOpen && canFreeOpen ? (
+                  "Open Free ✨"
                 ) : (
                   <>
                     Open for{" "}
                     <span
                       style={{
-                        color:
-                          runesBalance < BigInt(prizeRarityToKeyPrices[currentChest.prizeRarity])
-                            ? "#ef4444"
-                            : undefined,
+                        color: !hasEnoughRunes ? "#ef4444" : undefined,
                       }}
                     >
                       {prizeRarityToKeyPrices[currentChest.prizeRarity]}
@@ -490,18 +606,38 @@ export default function ClaimedChestsPopup({ chests, isLoading = false, onClose 
                   </>
                 )}
               </span>
-              {!isProcessingApproval && (
+              {!isProcessingApproval && !(useFreeOpen && canFreeOpen) && (
                 <img
                   src="/chests_opening/rune.webp"
                   alt="Rune"
                   className="w-6 h-6 relative z-10"
                 />
               )}
-            </button>
+            </StyledButton>
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+function StyledButton({ onClick, disabled, children }: { onClick?: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button 
+      onClick={onClick}
+      disabled={disabled}
+      className="relative px-10 py-2 font-imfell text-2xl bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center flex items-center gap-2 transition-[filter] duration-200 hover:brightness-125 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:brightness-100"
+    >
+      <img src="/city_circle/h_border.png" alt="" className="absolute top-0 left-0 w-full h-[5px] pointer-events-none" />
+      <img src="/city_circle/h_border.png" alt="" className="absolute bottom-0 left-0 w-full h-[5px] -scale-y-100 pointer-events-none" />
+      <img src="/city_circle/v_border_right.png" alt="" className="absolute top-[13px] bottom-[13px] left-0 h-[calc(100%-26px)] w-[5px] pointer-events-none" />
+      <img src="/city_circle/v_border_right.png" alt="" className="absolute top-[13px] bottom-[13px] right-0 h-[calc(100%-26px)] w-[5px] -scale-x-100 pointer-events-none" />
+      <img src="/city_circle/corner.png" alt="" className="absolute top-0 left-0 w-[13px] h-[13px] pointer-events-none" />
+      <img src="/city_circle/corner.png" alt="" className="absolute top-0 right-0 w-[13px] h-[13px] -scale-x-100 pointer-events-none" />
+      <img src="/city_circle/corner.png" alt="" className="absolute bottom-0 left-0 w-[13px] h-[13px] -scale-y-100 pointer-events-none" />
+      <img src="/city_circle/corner.png" alt="" className="absolute bottom-0 right-0 w-[13px] h-[13px] -scale-100 pointer-events-none" />
+      {children}
+    </button>
   );
 }
 

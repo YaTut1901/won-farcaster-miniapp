@@ -16,12 +16,13 @@ const RETRY_DELAY_MS = 1000;
 const openPrizeSchema = z.object({
   address: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
   prizeId: z.number().int(),
+  freeOpen: z.boolean().optional().default(false),
   approvals: z.array(
     z.object({
       tokenAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
       amountInWei: z.string(), // BigInt as string
     })
-  ).min(1, "At least one approval is required"),
+  ).optional().default([]),
 });
 
 type PrizeRow = {
@@ -82,6 +83,28 @@ function parseAvailableTokens(availableTokensStr: string): TokenBalance[] {
 
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getStartOfDayUTC(): number {
+  const now = new Date();
+  const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return startOfDay.getTime();
+}
+
+function canUseFreeOpen(db: ReturnType<typeof getPrizesDb>, fid: number): boolean {
+  const startOfDay = getStartOfDayUTC();
+  const stmt = db.prepare(
+    "SELECT COUNT(*) as count FROM freeOpens WHERE fid = ? AND openedAt >= ?"
+  );
+  const result = stmt.get(fid, startOfDay) as { count: number };
+  return result.count === 0;
+}
+
+function recordFreeOpen(db: ReturnType<typeof getPrizesDb>, fid: number): void {
+  const stmt = db.prepare(
+    "INSERT INTO freeOpens (fid, openedAt) VALUES (?, ?)"
+  );
+  stmt.run(fid, Date.now());
 }
 
 async function checkAllowances(
@@ -356,7 +379,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { address, prizeId, approvals } = parsed.data;
+  const { address, prizeId, approvals, freeOpen } = parsed.data;
   const userAddress = address as `0x${string}`;
 
   // 3. Verify that provided address belongs to this FID
@@ -411,47 +434,69 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // 5. Initialize blockchain clients
-  const { publicClient, account, chain } = getClients();
-  const appWalletAddress = account.address;
+  // 5. Check free open eligibility
+  const isFreeOpen = freeOpen && canUseFreeOpen(db, Number(fid));
 
-  // 6. Check allowances
-  const allowanceCheck = await checkAllowances(
-    publicClient,
-    userAddress,
-    appWalletAddress,
-    approvals
-  );
-
-  if (!allowanceCheck.sufficient) {
+  if (freeOpen && !isFreeOpen) {
     return NextResponse.json(
-      {
-        error: "Insufficient allowance for some tokens",
-        insufficientTokens: allowanceCheck.insufficientTokens,
-      },
+      { error: "Free open already used today" },
       { status: 400 }
     );
   }
 
-  // 7. Transfer runes from user to app wallet
-  const transferFromResult = await transferFromUser(
-    publicClient,
-    account,
-    chain,
-    userAddress,
-    appWalletAddress,
-    approvals
-  );
+  // 6. Initialize blockchain clients
+  const { publicClient, account, chain } = getClients();
+  const appWalletAddress = account.address;
 
-  if (!transferFromResult.success) {
-    return NextResponse.json(
-      {
-        error: "Failed to transfer runes from user",
-        details: transferFromResult.error,
-        completedTransfers: transferFromResult.hashes,
-      },
-      { status: 500 }
+  // 7. Transfer runes from user (skip if free open)
+  let transferFromResult: { success: boolean; hashes: string[]; error?: string } = { success: true, hashes: [] };
+
+  if (!isFreeOpen) {
+    if (approvals.length === 0) {
+      return NextResponse.json(
+        { error: "Approvals are required for paid chest opening" },
+        { status: 400 }
+      );
+    }
+
+    // Check allowances
+    const allowanceCheck = await checkAllowances(
+      publicClient,
+      userAddress,
+      appWalletAddress,
+      approvals
     );
+
+    if (!allowanceCheck.sufficient) {
+      return NextResponse.json(
+        {
+          error: "Insufficient allowance for some tokens",
+          insufficientTokens: allowanceCheck.insufficientTokens,
+        },
+        { status: 400 }
+      );
+    }
+
+    // Transfer runes from user to app wallet
+    transferFromResult = await transferFromUser(
+      publicClient,
+      account,
+      chain,
+      userAddress,
+      appWalletAddress,
+      approvals
+    );
+
+    if (!transferFromResult.success) {
+      return NextResponse.json(
+        {
+          error: "Failed to transfer runes from user",
+          details: transferFromResult.error,
+          completedTransfers: transferFromResult.hashes,
+        },
+        { status: 500 }
+      );
+    }
   }
 
   // 8. Parse prize tokens and transfer to user
@@ -492,7 +537,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // 9. Update database atomically (tokenBalances + openedAt)
+  // 9. Update database atomically (tokenBalances + openedAt + freeOpen)
   const updateDb = db.transaction(() => {
     // Update tokenBalances (subtract transferred amounts)
     updateTokenBalances(db, transferToResult.transferred);
@@ -502,6 +547,11 @@ export async function POST(request: NextRequest) {
       "UPDATE prizes SET openedAt = @openedAt WHERE id = @id"
     );
     updatePrize.run({ id: prizeId, openedAt: Date.now() });
+
+    // Record free open if applicable
+    if (isFreeOpen) {
+      recordFreeOpen(db, Number(fid));
+    }
   });
 
   updateDb();
@@ -510,6 +560,7 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({
     success: true,
     prizeId,
+    freeOpen: isFreeOpen,
     transferred: transferToResult.transferred.map((t) => ({
       token: t.token,
       amount: t.balance.toString(),

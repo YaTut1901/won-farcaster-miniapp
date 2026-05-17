@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS tokenBalances (
 );
 `
 
+const createFreeOpensTableSQL = `
+CREATE TABLE IF NOT EXISTS freeOpens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fid INTEGER NOT NULL,
+  openedAt INTEGER NOT NULL
+);
+`;
+
+const createFreeOpensIndexSQL = `
+CREATE INDEX IF NOT EXISTS idx_freeOpens_fid ON freeOpens (fid, openedAt DESC);
+`;
+
 const createPrizesIndexSQL = `
 CREATE INDEX IF NOT EXISTS idx_prizes_map_row_col ON prizes (map, row, col, id DESC);
 `;
@@ -45,7 +57,9 @@ function ensureDb() {
   if (!migrated) {
     dbInstance.exec(createPrizesTableSQL);
     dbInstance.exec(createTokenBalancesTableSQL);
+    dbInstance.exec(createFreeOpensTableSQL);
     dbInstance.exec(createPrizesIndexSQL);
+    dbInstance.exec(createFreeOpensIndexSQL);
     migrated = true;
   }
   return dbInstance;

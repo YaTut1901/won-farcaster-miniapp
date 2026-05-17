@@ -22,25 +22,34 @@ export default function Home({ handleAirdropClick }: HomeProps) {
 
         const connectorIndex = IS_FOUNDRY_CHAIN ? 2 : 0;
 
-        // If not connected, connect with appropriate wallet
-        if (!isConnected) {
-            await connectAsync({
-                connector: connectors[connectorIndex],
-                chainId: APP_CHAIN_ID
-            });
-        }
+        try {
+            // If not connected, connect with appropriate wallet
+            if (!isConnected) {
+                await connectAsync({
+                    connector: connectors[connectorIndex],
+                    chainId: APP_CHAIN_ID
+                });
+            }
 
-        // If local development and connected not to metamask (id = 2) then connect
-        if (IS_FOUNDRY_CHAIN && accountConnector?.id !== connectors[connectorIndex].id) {
-            await connectAsync({
-                connector: connectors[connectorIndex],
-                chainId: APP_CHAIN_ID
-            });
-        }
+            // If local development and connected not to metamask (id = 2) then connect
+            if (IS_FOUNDRY_CHAIN && accountConnector?.id !== connectors[connectorIndex]?.id) {
+                await connectAsync({
+                    connector: connectors[connectorIndex],
+                    chainId: APP_CHAIN_ID
+                });
+            }
 
-        // If chain is not the correct one, switch to the correct one
-        if (accountChainId !== APP_CHAIN_ID) {
-            await switchChainAsync({ chainId: APP_CHAIN_ID });
+            // If chain is not the correct one, switch to the correct one
+            if (accountChainId && accountChainId !== APP_CHAIN_ID) {
+                await switchChainAsync({ chainId: APP_CHAIN_ID });
+            }
+        } catch (err: any) {
+            // Ignore "already connected" errors — just proceed
+            if (!err?.message?.includes("already connected") && !err?.message?.includes("ConnectorAlreadyConnectedError")) {
+                console.error("Wallet connection error:", err);
+                setIsSwitching(false);
+                return;
+            }
         }
 
         setIsSwitching(false);

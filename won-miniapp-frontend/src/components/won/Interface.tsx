@@ -2,14 +2,11 @@
 
 import { useState, useCallback } from "react";
 import ClaimedChestsPopup, { type ClaimedChest } from "./ClaimedChestsPopup";
+import TokenBalances from "./TokenBalances";
 import { useQuickAuth } from "../../hooks/useQuickAuth";
 
-function WalletCircle({ onChestClick }: { onChestClick: () => void }) {
+function WalletCircle({ onChestClick, onBalancesClick }: { onChestClick: () => void; onBalancesClick: () => void }) {
   const [hovered, setHovered] = useState(false);
-
-  const handleIcon1Click = () => {
-    console.log("Icon 1 clicked!");
-  };
 
   return (
     <div
@@ -75,8 +72,8 @@ function WalletCircle({ onChestClick }: { onChestClick: () => void }) {
         {/* Icon 1 */}
         <img
           src="/menu/1.webp"
-          alt="Menu 1"
-          onClick={handleIcon1Click}
+          alt="Balances"
+          onClick={onBalancesClick}
           className="w-[38px] h-[38px] object-contain cursor-pointer transition-transform duration-150 mt-2 hover:scale-110"
         />
       </div>
@@ -100,7 +97,9 @@ function WalletCircle({ onChestClick }: { onChestClick: () => void }) {
 
 export default function Interface({ mapName }: { mapName: string }) {
   const [showChestsPopup, setShowChestsPopup] = useState(false);
+  const [showBalancesPopup, setShowBalancesPopup] = useState(false);
   const [claimedChests, setClaimedChests] = useState<ClaimedChest[]>([]);
+  const [freeOpenAvailable, setFreeOpenAvailable] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const { getToken } = useQuickAuth();
 
@@ -123,6 +122,7 @@ export default function Interface({ mapName }: { mapName: string }) {
       if (response.ok) {
         const data = await response.json();
         setClaimedChests(data.chests || []);
+        setFreeOpenAvailable(data.freeOpenAvailable ?? false);
       } else {
         console.error("Failed to fetch claimed chests");
       }
@@ -135,6 +135,11 @@ export default function Interface({ mapName }: { mapName: string }) {
 
   const handleChestClick = () => {
     setShowChestsPopup(true);
+    fetchClaimedChests();
+  };
+
+  const handleChestOpened = () => {
+    // Refresh the chests list after a chest is opened
     fetchClaimedChests();
   };
 
@@ -195,15 +200,22 @@ export default function Interface({ mapName }: { mapName: string }) {
       </div>
 
       {/* Wallet circle in bottom left corner */}
-      <WalletCircle onChestClick={handleChestClick} />
+      <WalletCircle onChestClick={handleChestClick} onBalancesClick={() => setShowBalancesPopup(true)} />
 
       {/* Claimed chests popup */}
       {showChestsPopup && (
         <ClaimedChestsPopup
           chests={claimedChests}
+          freeOpenAvailable={freeOpenAvailable}
           isLoading={isLoading}
           onClose={() => setShowChestsPopup(false)}
+          onChestOpened={handleChestOpened}
         />
+      )}
+
+      {/* Token balances popup */}
+      {showBalancesPopup && (
+        <TokenBalances onClose={() => setShowBalancesPopup(false)} />
       )}
     </div>
   );

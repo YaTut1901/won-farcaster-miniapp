@@ -1,5 +1,5 @@
 import { PrizeType } from "../../lib/gridMapping"
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { prizeTypeMessage, prizeTypeModel } from "../../lib/gridMapping";
@@ -9,11 +9,14 @@ import type { CellCheckResult } from "./Map";
 
 type ClaimPrizeWindowParams = { mapId: number, id: number, row: number, col: number, prizeType: PrizeType, token: string, cellCacheRef: React.RefObject<Map<string, CellCheckResult>>, onClose: () => void }
 
+type ClaimState = "idle" | "signing" | "claiming" | "success" | "error";
+
 export default function ClaimPrizeWindow({ mapId, id, row, col, prizeType, token, cellCacheRef, onClose }: ClaimPrizeWindowParams) {
     const modelContainer = useRef<HTMLDivElement>(null);
     const modelRef = useRef<THREE.Group | null>(null);
     const { signMessageAsync } = useSignMessage();
     const { address } = useAccount();
+    const [claimState, setClaimState] = useState<ClaimState>("idle");
 
     const markPrizeTaken = async (
         prizeId: number,
@@ -28,7 +31,10 @@ export default function ClaimPrizeWindow({ mapId, id, row, col, prizeType, token
             { expires, signer }
         );
 
+        setClaimState("signing");
+
         const onSuccess = (signature: string) => {
+            setClaimState("claiming");
             const payload = {
                 id: prizeId,
                 meta: {
@@ -48,17 +54,26 @@ export default function ClaimPrizeWindow({ mapId, id, row, col, prizeType, token
             }).then(async (response) => {
                 if (!response.ok) {
                     const error = await response.json().catch(() => ({}));
+                    setClaimState("error");
                 } else {
                     const result = await response.json().catch(() => ({}));
                     const cached = cellCacheRef.current.get(key);
                     if (cached) {
                         cellCacheRef.current.set(key, { ...cached, available: false });
                     }
+                    setClaimState("success");
+                    setTimeout(() => onClose(), 1200);
                 }
-            })
+            }).catch(() => {
+                setClaimState("error");
+            });
         };
 
-        return await signMessageAsync({ message }, { onSuccess });
+        try {
+            return await signMessageAsync({ message }, { onSuccess });
+        } catch {
+            setClaimState("error");
+        }
     };
 
     useEffect(() => {
@@ -133,6 +148,18 @@ export default function ClaimPrizeWindow({ mapId, id, row, col, prizeType, token
         };
     }, []);
 
+    const buttonText = (() => {
+        switch (claimState) {
+            case "signing": return "Sign message...";
+            case "claiming": return "Claiming...";
+            case "success": return "✓ Claimed!";
+            case "error": return "Failed — Retry";
+            default: return "Claim Chest";
+        }
+    })();
+
+    const isDisabled = claimState === "signing" || claimState === "claiming" || claimState === "success";
+
     return <div className="w-full h-full flex items-center justify-center absolute top-0 left-0 backdrop-blur-md animate-fade-in" onClick={onClose}>
         <div className="w-3/4 h-3/4 flex relative items-center justify-center bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center" onClick={(e) => e.stopPropagation()}>
             <div className="w-full h-full relative flex">
@@ -188,16 +215,37 @@ export default function ClaimPrizeWindow({ mapId, id, row, col, prizeType, token
                 />
             </div>
             <div ref={modelContainer} className="absolute top-0 left-0 w-full h-full" />
+
+            {/* Close button */}
+            <button
+                onClick={onClose}
+                className="absolute top-3 right-4 z-20 font-marta text-[#7a6e68] text-lg hover:text-[#B8AFAA] transition-colors duration-200"
+            >
+                ✕
+            </button>
+
             <div className="absolute top-0 left-0 w-full h-full flex flex-col items-center justify-between font-marta p-6 text-[#B8AFAA] text-center text-xl font-bold">
-                <div>
-                    {prizeTypeMessage[prizeType]}
+                <div className="flex flex-col items-center gap-1">
+                    <div className="drop-shadow-[0_2px_4px_rgba(0,0,0,0.5)]">
+                        {prizeTypeMessage[prizeType]}
+                    </div>
                 </div>
+
+                {/* Success overlay */}
+                {claimState === "success" && (
+                    <div className="absolute inset-0 flex items-center justify-center z-30 pointer-events-none">
+                        <div className="text-4xl animate-fade-in">🎉</div>
+                    </div>
+                )}
+
                 <button 
-                    className="relative px-10 py-2 font-imfell text-2xl bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center transition-[filter] duration-200 hover:brightness-125" 
+                    className="relative px-10 py-2 font-imfell text-2xl bg-[url('/city_circle/panel_texture.webp')] bg-cover bg-center transition-[filter,opacity] duration-200 hover:brightness-125 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:brightness-100 group" 
+                    disabled={isDisabled}
                     onClick={() => {
-                        markPrizeTaken(id, row, col, address as `0x${string}`).then(() => {
-                            onClose();
-                        });
+                        if (claimState === "error") {
+                            setClaimState("idle");
+                        }
+                        markPrizeTaken(id, row, col, address as `0x${string}`);
                     }}
                 >
                     {/* Top border */}
@@ -216,7 +264,9 @@ export default function ClaimPrizeWindow({ mapId, id, row, col, prizeType, token
                     <img src="/city_circle/corner.png" alt="" className="absolute bottom-0 left-0 w-[13px] h-[13px] -scale-y-100 pointer-events-none" />
                     {/* Bottom right corner */}
                     <img src="/city_circle/corner.png" alt="" className="absolute bottom-0 right-0 w-[13px] h-[13px] -scale-100 pointer-events-none" />
-                    <span className="relative z-10">Claim</span>
+                    <span className={`relative z-10 transition-colors duration-200 ${claimState === "success" ? "text-[#22c55e]" : claimState === "error" ? "text-[#ef4444]" : "text-[#d4c8b8]"}`}>
+                        {buttonText}
+                    </span>
                 </button>
             </div>
         </div>
